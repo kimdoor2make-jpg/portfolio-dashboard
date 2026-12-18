@@ -1,0 +1,596 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package com.malmemo.app
+
+import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.malmemo.core.Category
+import com.malmemo.core.MemoAnalyzer
+import java.time.LocalDate
+import java.time.LocalTime
+
+class MainActivity : ComponentActivity() {
+    private val vm: MemoViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        Notifications.ensureChannel(this)
+        setContent {
+            MemoTheme { MemoApp(vm) }
+        }
+    }
+}
+
+@Composable
+fun MemoTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    val context = LocalContext.current
+    val colors = when {
+        Build.VERSION.SDK_INT >= 31 -> if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> darkColorScheme()
+        else -> lightColorScheme()
+    }
+    MaterialTheme(colorScheme = colors, content = content)
+}
+
+private fun categoryColor(category: Category): Color = when (category) {
+    Category.WORK -> Color(0xFF3F6FD9)
+    Category.APPOINTMENT -> Color(0xFF8E5BD6)
+    Category.TODO -> Color(0xFF1E9E8A)
+    Category.SHOPPING -> Color(0xFFE08A1E)
+    Category.MONEY -> Color(0xFF4C9F38)
+    Category.HEALTH -> Color(0xFFD9534F)
+    Category.STUDY -> Color(0xFF2A9BC7)
+    Category.IDEA -> Color(0xFFC9A400)
+    Category.NOTE -> Color(0xFF7A7F87)
+}
+
+@Composable
+fun MemoApp(vm: MemoViewModel) {
+    val context = LocalContext.current
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var editing by remember { mutableStateOf<Memo?>(null) }
+
+    val notificationPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            Column {
+                TopAppBar(
+                    title = { Text("말메모") },
+                    actions = { LeadTimeMenu(vm.leadMinutes, vm::changeLeadMinutes) },
+                )
+                TabRow(selectedTabIndex = tab) {
+                    Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("기록") })
+                    Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("일정") })
+                }
+            }
+        },
+        bottomBar = { InputBar(onSave = vm::add) },
+    ) { padding ->
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            if (tab == 0) Timeline(vm.memos) { editing = it }
+            else ScheduleList(vm.memos) { editing = it }
+        }
+    }
+
+    editing?.let { memo ->
+        EditDialog(
+            memo = memo,
+            onDismiss = { editing = null },
+            onSave = { vm.update(it); editing = null },
+            onDelete = { vm.delete(memo); editing = null },
+        )
+    }
+}
+
+/** 일정 알람을 얼마나 미리 울릴지 고르는 메뉴. */
+@Composable
+private fun LeadTimeMenu(current: Int, onChange: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    IconButton(onClick = { open = true }) {
+        Icon(Icons.Filled.Notifications, contentDescription = "알람 시점 설정")
+    }
+    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+        Text(
+            "알람 울리는 때",
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        Settings.leadOptions.forEach { (minutes, label) ->
+            DropdownMenuItem(
+                text = { Text(label) },
+                onClick = { onChange(minutes); open = false },
+                trailingIcon = {
+                    if (minutes == current) Icon(Icons.Filled.Check, contentDescription = "선택됨")
+                },
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 기록 탭
+
+/** 모든 기록을 쓴 날짜별로 묶어 최신순으로 보여 준다. */
+@Composable
+private fun Timeline(memos: List<Memo>, onClick: (Memo) -> Unit) {
+    var filter by rememberSaveable { mutableStateOf<String?>(null) }
+    val categories = remember(memos) { Category.entries.filter { c -> memos.any { it.category == c } } }
+    val shown = remember(memos, filter) {
+        if (filter == null) memos else memos.filter { it.category.name == filter }
+    }
+    val groups = remember(shown) {
+        shown.groupBy { toLocalDateTime(it.createdAt).toLocalDate() }.toSortedMap(reverseOrder())
+    }
+
+    if (memos.isEmpty()) {
+        EmptyHint("아직 기록이 없습니다.\n아래에 글로 쓰거나 마이크를 눌러 말해 보세요.\n\n예) 내일 오후 3시에 치과 예약")
+        return
+    }
+    Column {
+        if (categories.size > 1) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                item {
+                    FilterChip(selected = filter == null, onClick = { filter = null }, label = { Text("전체") })
+                }
+                items(categories) { c ->
+                    FilterChip(
+                        selected = filter == c.name,
+                        onClick = { filter = if (filter == c.name) null else c.name },
+                        label = { Text(c.label) },
+                    )
+                }
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            groups.forEach { (date, list) ->
+                item(key = "day-$date") { DayHeader(formatDay(date), null) }
+                items(list, key = { it.id }) { memo -> MemoCard(memo, onClick = { onClick(memo) }) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 일정 탭
+
+/** 메모에서 찾아낸 일정을 일정 날짜별로 보여 준다. 다가오는 일정이 위, 지난 일정이 아래. */
+@Composable
+private fun ScheduleList(memos: List<Memo>, onClick: (Memo) -> Unit) {
+    val now = System.currentTimeMillis()
+    val today = LocalDate.now()
+    val events = memos.filter { it.eventAt != null }
+    val (upcoming, past) = events.partition { m ->
+        val at = m.eventAt!!
+        if (m.allDay) !toLocalDateTime(at).toLocalDate().isBefore(today) else at >= now
+    }
+    val upcomingGroups = upcoming.sortedBy { it.eventAt }
+        .groupBy { toLocalDateTime(it.eventAt!!).toLocalDate() }
+
+    if (events.isEmpty()) {
+        EmptyHint("아직 일정이 없습니다.\n날짜나 시간이 들어간 문장을 기록하면\n여기에 일정이 자동으로 생깁니다.")
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (upcoming.isEmpty()) {
+            item(key = "none") {
+                Text(
+                    "다가오는 일정이 없습니다.",
+                    modifier = Modifier.padding(vertical = 12.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        upcomingGroups.forEach { (date, list) ->
+            item(key = "day-$date") { DayHeader(formatDay(date, today), dDay(date, today)) }
+            items(list, key = { it.id }) { memo -> MemoCard(memo, showCreated = false, onClick = { onClick(memo) }) }
+        }
+        if (past.isNotEmpty()) {
+            item(key = "past") { DayHeader("지난 일정", null) }
+            items(past.sortedByDescending { it.eventAt }, key = { it.id }) { memo ->
+                Box(Modifier.alpha(0.55f)) {
+                    MemoCard(memo, showCreated = false, onClick = { onClick(memo) })
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 공통 조각
+
+@Composable
+private fun EmptyHint(text: String) {
+    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+        Text(text, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun DayHeader(title: String, badge: String?) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f),
+        )
+        if (badge != null) {
+            Text(badge, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun CategoryPill(category: Category) {
+    Surface(color = categoryColor(category).copy(alpha = 0.2f), shape = RoundedCornerShape(50)) {
+        Text(
+            category.label,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun MemoCard(memo: Memo, showCreated: Boolean = true, onClick: () -> Unit) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(memo.text, style = MaterialTheme.typography.bodyLarge)
+            memo.eventAt?.let { at ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "📅 " + formatEvent(at, memo.allDay) + if (memo.alarmOn) "  🔔" else "",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CategoryPill(memo.category)
+                Spacer(Modifier.weight(1f))
+                if (showCreated) {
+                    Text(
+                        formatTime(memo.createdAt),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 입력 막대
+
+/** 화면 아래 입력 막대: 글로 쓰거나 마이크로 말해서 기록한다. */
+@Composable
+private fun InputBar(onSave: (String) -> Unit) {
+    val context = LocalContext.current
+    var text by rememberSaveable { mutableStateOf("") }
+    var listening by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var spokenBase by remember { mutableStateOf("") }
+    val speech = remember { SpeechInput(context) }
+    DisposableEffect(Unit) { onDispose { speech.destroy() } }
+
+    fun join(spoken: String): String =
+        if (spokenBase.isBlank()) spoken else if (spoken.isBlank()) spokenBase else "$spokenBase $spoken"
+
+    fun startListening() {
+        spokenBase = text.trim()
+        notice = null
+        listening = true
+        speech.start(
+            onPartial = { text = join(it) },
+            onFinal = { text = join(it); listening = false },
+            onError = { notice = it; listening = false },
+        )
+    }
+
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) startListening() else notice = "말로 입력하려면 마이크 권한을 허용해 주세요."
+    }
+
+    // 입력하는 동안 어떻게 분류되고 어떤 일정이 잡힐지 미리 보여 준다.
+    val preview = remember(text) { if (text.isBlank()) null else MemoAnalyzer.analyze(text) }
+
+    Surface(
+        tonalElevation = 3.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+        ) {
+            val status = when {
+                listening -> "듣고 있어요… 말씀하세요. 끝나면 마이크를 다시 누르세요."
+                notice != null -> notice
+                preview != null -> "자동 분류: ${preview.category.label}" +
+                    (preview.eventAt?.let { "  ·  📅 " + formatEvent(it, preview.allDay) + " 🔔" } ?: "")
+                else -> null
+            }
+            if (status != null) {
+                Text(
+                    status,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (notice != null && !listening) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+                )
+            }
+            Row(verticalAlignment = Alignment.Bottom) {
+                FilledTonalIconButton(
+                    onClick = {
+                        if (listening) {
+                            speech.stop()
+                        } else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            startListening()
+                        } else {
+                            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    colors = if (listening) IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ) else IconButtonDefaults.filledTonalIconButtonColors(),
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_mic),
+                        contentDescription = if (listening) "듣기 끝내기" else "말로 입력",
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it; notice = null },
+                    placeholder = { Text("메모를 쓰거나 말해 보세요") },
+                    modifier = Modifier.weight(1f),
+                    maxLines = 5,
+                )
+                Spacer(Modifier.width(8.dp))
+                FilledIconButton(
+                    enabled = text.isNotBlank() && !listening,
+                    onClick = {
+                        onSave(text)
+                        text = ""
+                        notice = null
+                    },
+                ) {
+                    Icon(Icons.Filled.Check, contentDescription = "기록하기")
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 수정 창
+
+/** 기록을 눌렀을 때: 내용·분류·일정·알람을 고치거나 지운다. */
+@Composable
+private fun EditDialog(memo: Memo, onDismiss: () -> Unit, onSave: (Memo) -> Unit, onDelete: () -> Unit) {
+    val context = LocalContext.current
+    val initial = memo.eventAt?.let { toLocalDateTime(it) }
+    var text by remember { mutableStateOf(memo.text) }
+    var category by remember { mutableStateOf(memo.category) }
+    var date by remember { mutableStateOf(initial?.toLocalDate()) }
+    var time by remember { mutableStateOf(if (memo.allDay) null else initial?.toLocalTime()) }
+    var alarmOn by remember { mutableStateOf(memo.alarmOn) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    fun eventMillis(): Long? = date?.let { d -> toMillis(time?.let { d.atTime(it) } ?: d.atStartOfDay()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("기록 수정") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 6,
+                )
+                TextButton(onClick = {
+                    // 메모를 쓴 시점을 기준으로 다시 읽는다. ("내일" = 쓴 날의 다음 날)
+                    val result = MemoAnalyzer.analyze(text, memo.createdAt)
+                    category = result.category
+                    val dt = result.eventAt?.let { toLocalDateTime(it) }
+                    date = dt?.toLocalDate()
+                    time = if (result.allDay) null else dt?.toLocalTime()
+                }) { Text("문장을 다시 읽어 자동 분류") }
+
+                Text("분류", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Category.entries.forEach { c ->
+                        FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c.label) })
+                    }
+                }
+
+                Text("일정", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    eventMillis()?.let { formatEvent(it, time == null) } ?: "일정 없음",
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = {
+                        val d = date ?: LocalDate.now()
+                        DatePickerDialog(
+                            context,
+                            { _, y, m, day -> date = LocalDate.of(y, m + 1, day) },
+                            d.year, d.monthValue - 1, d.dayOfMonth,
+                        ).show()
+                    }) { Text("날짜") }
+                    OutlinedButton(onClick = {
+                        val t = time ?: LocalTime.of(9, 0)
+                        TimePickerDialog(
+                            context,
+                            { _, h, min ->
+                                time = LocalTime.of(h, min)
+                                if (date == null) date = LocalDate.now()
+                            },
+                            t.hour, t.minute, false,
+                        ).show()
+                    }) { Text("시간") }
+                    if (time != null) {
+                        TextButton(onClick = { time = null }) { Text("하루 종일") }
+                    }
+                    if (date != null) {
+                        TextButton(onClick = { date = null; time = null }) { Text("일정 없애기") }
+                    }
+                }
+                if (date != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("알람", modifier = Modifier.weight(1f))
+                        Switch(checked = alarmOn, onCheckedChange = { alarmOn = it })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = text.isNotBlank(),
+                onClick = {
+                    onSave(
+                        memo.copy(
+                            text = text.trim(),
+                            category = category,
+                            eventAt = eventMillis(),
+                            allDay = date != null && time == null,
+                            alarmOn = alarmOn,
+                        )
+                    )
+                },
+            ) { Text("저장") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { confirmDelete = true }) {
+                    Text("삭제", color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = onDismiss) { Text("취소") }
+            }
+        },
+    )
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("이 기록을 지울까요?") },
+            text = { Text("지운 기록은 되돌릴 수 없습니다.") },
+            confirmButton = {
+                TextButton(onClick = onDelete) { Text("삭제", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("취소") } },
+        )
+    }
+}
