@@ -14,7 +14,8 @@ object MemoAnalyzer {
         zone: ZoneId = ZoneId.systemDefault(),
     ): Result {
         val now = LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), zone)
-        val schedule = ScheduleParser.parse(text, now)
+        // 어떤 문장이 들어와도 기록 자체는 막지 않는다.
+        val schedule = runCatching { ScheduleParser.parse(text, now) }.getOrNull()
         return Result(
             category = Classifier.classify(text, schedule != null),
             eventAt = schedule?.dateTime?.atZone(zone)?.toInstant()?.toEpochMilli(),

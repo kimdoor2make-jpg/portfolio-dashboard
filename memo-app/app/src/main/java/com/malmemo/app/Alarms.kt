@@ -40,7 +40,7 @@ object AlarmScheduler {
      * afterOccurrence 를 주면 그 회차보다 뒤의 회차만 본다(방금 울린 반복 일정의 다음 회차를 걸 때).
      */
     fun next(memo: Memo, leadMinutes: Int, now: Long, afterOccurrence: Long? = null): Next? {
-        if (memo.eventAt == null || !memo.alarmOn) return null
+        if (memo.eventAt == null || !memo.alarmOn || memo.deleted) return null
         val zone = ZoneId.systemDefault()
         var after = afterOccurrence ?: if (memo.allDay) startOfDay(now) - 1 else now - 1
         repeat(3) {
@@ -134,7 +134,7 @@ object Notifications {
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val memo = MemoDb.get(context).get(AlarmScheduler.memoId(intent)) ?: return
-        if (!memo.alarmOn || memo.eventAt == null) return
+        if (memo.deleted || !memo.alarmOn || memo.eventAt == null) return
         val occurrence = AlarmScheduler.occurrence(intent) ?: memo.eventAt
         Notifications.show(context, memo, occurrence)
         if (memo.repeat != Repeat.NONE) AlarmScheduler.schedule(context, memo, afterOccurrence = occurrence)

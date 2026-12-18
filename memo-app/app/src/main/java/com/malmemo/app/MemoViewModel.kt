@@ -1,6 +1,9 @@
 package com.malmemo.app
 
 import android.app.Application
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -16,6 +19,8 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
 
 class MemoViewModel(app: Application) : AndroidViewModel(app) {
     private val db = MemoDb.get(app)
@@ -38,25 +43,72 @@ class MemoViewModel(app: Application) : AndroidViewModel(app) {
             eventAt = result.eventAt,
             allDay = result.allDay,
             repeat = result.repeat,
+            uid = UUID.randomUUID().toString(),
+            updatedAt = now,
         )
         val saved = memo.copy(id = db.insert(memo))
         AlarmScheduler.schedule(getApplication(), saved)
         syncCalendar(saved)
         reload()
+        syncFile()
     }
 
     fun update(memo: Memo) {
-        val synced = CalendarSync.sync(getApplication(), memo)
+        val synced = CalendarSync.sync(getApplication(), memo.copy(updatedAt = System.currentTimeMillis()))
         db.update(synced)
         AlarmScheduler.schedule(getApplication(), synced)
         reload()
+        syncFile()
     }
 
     fun delete(memo: Memo) {
         AlarmScheduler.cancel(getApplication(), memo.id)
         CalendarSync.remove(getApplication(), memo)
-        db.delete(memo.id)
+        db.update(FileSync.tombstone(memo, System.currentTimeMillis()))
         reload()
+        syncFile()
+    }
+
+    // ---- 컴퓨터와 연동 (연동 파일) ----
+
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    /** 연동 파일 이름. 연동을 껐으면 null. */
+    var syncFileName by mutableStateOf(FileSync.fileName(app))
+        private set
+
+    /** 마지막 연동 결과를 사람이 읽을 말로. */
+    var syncMessage by mutableStateOf<String?>(null)
+        private set
+
+    fun enableFileSync(uri: Uri) {
+        FileSync.enable(getApplication(), uri)
+        syncFileName = FileSync.fileName(getApplication())
+        syncFile()
+    }
+
+    fun disableFileSync() {
+        FileSync.disable(getApplication())
+        syncFileName = null
+        syncMessage = null
+    }
+
+    /** 연동 파일과 맞춘다. 파일을 읽고 쓰는 일은 느릴 수 있어 화면 밖에서 한다. */
+    fun syncFile() {
+        val app = getApplication<Application>()
+        if (!FileSync.isEnabled(app)) return
+        io.execute {
+            val message = FileSync.sync(app)
+            main.post {
+                syncMessage = message
+                reload()
+            }
+        }
+    }
+
+    override fun onCleared() {
+        io.shutdown()
     }
 
     /** 연동 중인 캘린더 이름. 연동을 껐으면 null. */

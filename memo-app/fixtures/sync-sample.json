@@ -1,0 +1,12 @@
+{
+ "app": "malmemo",
+ "version": 1,
+ "memos": [
+  {"uid": "sample-1", "text": "매주 월요일 10시 주간 회의", "createdAt": 1797555600000, "updatedAt": 1797555600000,
+   "category": "WORK", "eventAt": 1797814800000, "allDay": false, "alarmOn": true, "repeat": "WEEKLY", "deleted": false},
+  {"uid": "sample-2", "text": "우유랑 계란 사야 함", "createdAt": 1797555700000, "updatedAt": 1797555800000,
+   "category": "SHOPPING", "eventAt": null, "allDay": false, "alarmOn": true, "repeat": "NONE", "deleted": false},
+  {"uid": "sample-3", "text": "", "createdAt": 1797555900000, "updatedAt": 1797556000000,
+   "category": "NOTE", "eventAt": null, "allDay": false, "alarmOn": true, "repeat": "NONE", "deleted": true}
+ ]
+}

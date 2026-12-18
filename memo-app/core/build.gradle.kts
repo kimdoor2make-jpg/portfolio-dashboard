@@ -19,4 +19,6 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    inputs.dir("../fixtures")
+    systemProperty("updateFixtures", System.getProperty("updateFixtures") ?: "false")
 }

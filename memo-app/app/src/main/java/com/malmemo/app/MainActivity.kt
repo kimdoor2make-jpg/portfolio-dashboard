@@ -105,6 +105,12 @@ class MainActivity : ComponentActivity() {
             MemoTheme { MemoApp(vm) }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        // 앱으로 돌아올 때마다 컴퓨터에서 바뀐 내용을 받아 온다.
+        vm.syncFile()
+    }
 }
 
 @Composable
@@ -194,6 +200,16 @@ private fun SettingsMenu(vm: MemoViewModel) {
             }
         }
 
+    var showFileSync by remember { mutableStateOf(false) }
+    val createSyncFile =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+            if (uri != null) vm.enableFileSync(uri)
+        }
+    val openSyncFile =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) vm.enableFileSync(uri)
+        }
+
     IconButton(onClick = { open = true }) {
         Icon(Icons.Filled.MoreVert, contentDescription = "설정")
     }
@@ -241,6 +257,53 @@ private fun SettingsMenu(vm: MemoViewModel) {
             trailingIcon = {
                 if (calendarName != null) Icon(Icons.Filled.Check, contentDescription = "켜짐")
             },
+        )
+        DropdownMenuItem(
+            text = {
+                Column {
+                    Text("컴퓨터와 연동")
+                    Text(
+                        vm.syncFileName ?: "꺼짐 · 눌러서 켜기",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            onClick = { open = false; showFileSync = true },
+            trailingIcon = {
+                if (vm.syncFileName != null) Icon(Icons.Filled.Check, contentDescription = "켜짐")
+            },
+        )
+    }
+
+    if (showFileSync) {
+        val fileName = vm.syncFileName
+        AlertDialog(
+            onDismissRequest = { showFileSync = false },
+            title = { Text("컴퓨터와 연동") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "컴퓨터용 말메모와 같은 연동 파일 하나를 함께 쓰면 기록이 서로 맞춰집니다. " +
+                            "구글 드라이브처럼 컴퓨터에서도 보이는 곳에 파일을 두세요. " +
+                            "이 앱은 인터넷을 쓰지 않고, 파일을 올리고 내리는 일은 드라이브 앱이 합니다."
+                    )
+                    if (fileName == null) {
+                        OutlinedButton(onClick = { createSyncFile.launch("malmemo-sync.json") }) { Text("새 연동 파일 만들기") }
+                        OutlinedButton(onClick = { openSyncFile.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }) {
+                            Text("컴퓨터에서 만든 연동 파일 고르기")
+                        }
+                    } else {
+                        Text("연동 파일: $fileName", color = MaterialTheme.colorScheme.primary)
+                        vm.syncMessage?.let { Text(it, style = MaterialTheme.typography.labelLarge) }
+                        OutlinedButton(onClick = { vm.syncFile() }) { Text("지금 연동") }
+                        TextButton(onClick = { vm.disableFileSync() }) {
+                            Text("연동 끊기", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showFileSync = false }) { Text("닫기") } },
         )
     }
 

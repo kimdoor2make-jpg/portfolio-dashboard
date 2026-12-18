@@ -30,18 +30,48 @@
 - 설정 → Google → 모든 서비스 → 음성(또는 Google 앱 → 설정 → 음성) → **오프라인 음성 인식** → 한국어 내려받기
 - 삼성 기기는 키보드의 마이크(삼성 음성 입력)에서 한국어 오프라인 팩을 받아도 됩니다. 입력창에서 키보드 마이크를 써도 똑같이 기록됩니다.
 
+## 컴퓨터에서 쓰기
+
+`desktop/malmemo.html` 파일 하나가 컴퓨터용 말메모입니다. 설치할 것이 없고, 윈도우·맥 어디서나
+**Chrome 이나 Edge 로 열면** 바로 쓸 수 있습니다(인터넷 불필요). 기록·자동 분류·자동 일정·반복·알람·수정이
+휴대폰 앱과 같은 규칙으로 동작합니다.
+
+- 기록은 그 컴퓨터의 그 브라우저 안에 저장됩니다. 파일을 다른 폴더로 옮기거나 브라우저 데이터를 지우면 기록이 보이지 않을 수 있으니, 파일은 한 곳에 두고 쓰세요.
+- 알람은 **이 페이지가 열려 있는 동안에만** 울립니다(화면 알림 + 소리, 허용하면 윈도우/맥 알림도).
+- 마이크 버튼은 브라우저의 음성 인식을 쓰는데, 이것은 대개 인터넷이 필요합니다.
+
+## 휴대폰 ↔ 컴퓨터 연동
+
+두 앱이 **같은 연동 파일 하나**(`malmemo-sync.json`)를 읽고 씁니다. 두 앱 모두 인터넷을 직접 쓰지 않고,
+파일을 두 기기 사이에 나르는 일은 구글 드라이브가 합니다.
+
+1. **휴대폰**: ⋮ 메뉴 → **컴퓨터와 연동** → **새 연동 파일 만들기** → 저장 위치로 **Google Drive** 를 고릅니다.
+2. **컴퓨터**: [Google Drive 데스크톱 앱](https://www.google.com/drive/download/)을 설치하면 드라이브가 폴더로 보입니다.
+   `malmemo.html` → **설정** → **연동 파일 고르기** → 그 폴더의 `malmemo-sync.json` 을 고릅니다.
+3. 이후 한쪽에서 쓰거나 고치거나 지우면 다른 쪽에도 반영됩니다. 같은 기록을 양쪽에서 고쳤으면 **더 나중에 고친 쪽**이 남습니다.
+
+- 휴대폰은 앱을 열 때와 기록을 바꿀 때, 컴퓨터는 20초마다·창으로 돌아올 때·기록을 바꿀 때 맞춥니다. 실제로 반대편에 도착하는 시점은 드라이브가 파일을 올리고 내리는 때입니다.
+- 컴퓨터에서는 브라우저를 다시 열 때마다 상단의 "⚠ 연동 파일 다시 연결 필요"를 한 번 눌러야 합니다(브라우저의 보안 규칙).
+- 드라이브를 쓰지 않아도 됩니다. 설정의 **파일로 내보내기 / 가져오기**로 파일을 직접 옮겨도 똑같이 합쳐집니다.
+- 휴대폰 알람 시각, 캘린더 연동 설정처럼 기기마다 다른 설정은 연동하지 않습니다. 연동되어 들어온 일정도 각 기기에서 알람이 울리고, 휴대폰에서는 캘린더에도 들어갑니다.
+
 ## 직접 빌드
 
 ```bash
 # Android SDK(platform 35, build-tools 35) 와 JDK 17 이상 필요
 ./gradlew :core:test :app:testDebugUnitTest   # 테스트
 ./gradlew :app:assembleDebug                  # app/build/outputs/apk/debug/app-debug.apk
+
+node desktop/test.js                          # 컴퓨터용 엔진이 휴대폰과 같은 결과를 내는지
+node desktop/build.js && node desktop/test-ui.js   # desktop/malmemo.html 만들고 브라우저로 확인 (Playwright 필요)
 ```
 
 ## 구조
 
 - `core/` — 순수 Kotlin. `ScheduleParser`(한국어 날짜·시간 해석), `Classifier`(키워드 분류), 단위 테스트.
-- `app/` — Android 앱(Jetpack Compose). `MemoDb`(SQLite), `Alarms.kt`(AlarmManager·알림·재부팅 복구), `CalendarSync`(휴대폰 캘린더 연동), `SpeechInput`(음성 인식), `MainActivity`(화면).
+- `desktop/` — 컴퓨터용. `src/engine.js` 는 `core/` 를 JavaScript 로 옮긴 것, `src/app.js` 는 화면. `build.js` 가 `malmemo.html` 한 파일로 합칩니다.
+- `fixtures/` — 두 엔진이 같은 결과를 내는지 대조하는 기준표(`expected.tsv`)와 연동 파일 견본. **분석 규칙을 바꾸면 `core/` 와 `desktop/src/engine.js` 를 함께 고치고** `./gradlew :core:test -DupdateFixtures=true` 로 기준표를 다시 만듭니다.
+- `app/` — Android 앱(Jetpack Compose). `MemoDb`(SQLite), `Alarms.kt`(AlarmManager·알림·재부팅 복구), `CalendarSync`(휴대폰 캘린더 연동), `FileSync`(컴퓨터와 연동), `SpeechInput`(음성 인식), `MainActivity`(화면).
 
 ## 알아 둘 점
 

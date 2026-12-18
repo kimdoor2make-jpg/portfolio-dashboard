@@ -77,15 +77,16 @@ object ScheduleParser {
     private const val AFTER = "(?:뒤|후|있다가|이따가)(?!풀이)"
     private const val MER = "(오전|오후|아침|점심|낮|저녁|밤|새벽)"
 
-    private val relHourRe = Regex("""(\d+|한|두|세|네|다섯)\s*시간\s*(?:(\d+)\s*분|(반))?\s*$AFTER""")
-    private val relMinRe = Regex("""(\d+)\s*분\s*$AFTER""")
+    private val relHourRe = Regex("""((?<!\d)\d{1,3}|한|두|세|네|다섯)\s*시간\s*(?:(\d+)\s*분|(반))?\s*$AFTER""")
+    private val relMinRe = Regex("""(?<!\d)(\d{1,4})\s*분\s*$AFTER""")
 
     private val fullDateRe = Regex("""(?<!\d)(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)""")
     private val monthDayRe = Regex("""(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일""")
     private val slashDateRe = Regex("""(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])""")
     private val nextMonthDayRe = Regex("""다음\s*달\s*(\d{1,2})\s*일""")
-    private val relDayRe = Regex("""(\d+)\s*(일|주일|주|달|개월)\s*$AFTER""")
+    private val relDayRe = Regex("""(?<!\d)(\d{1,3})\s*(일|주일|주|달|개월)\s*$AFTER""")
     private val relDayWordRe = Regex("""(하루|이틀|사흘|나흘|일주일|보름)\s*$AFTER""")
+    private val relMonthWordRe = Regex("""(?<![가-힣])(한|두|세|네)\s*달\s*$AFTER""")
     private val weekRe = Regex(
         """(이번|다음|다다음)\s*주(?:\s*([$WEEKDAYS])요일|\s*(말)|(?=\s|에|는|은|중|내|까지|부터|$))"""
     )
@@ -93,7 +94,7 @@ object ScheduleParser {
     private val dayWordRe = Regex("""그저께|어제|오늘|내일|모레|글피""")
     private val bareWeekdayRe = Regex("""([$WEEKDAYS])요일""")
     private val bareDayRe = Regex(
-        """(?<![\d월./-])(\d{1,2})일(?=$|[\s,.(]|에|날|까지|부터|은)(?!\s*(?:동안|간|전|뒤|후|째|정도|만에|이상|밖에|연속))"""
+        """(?<![\d./-])(?<!월\s{0,2})(\d{1,2})일(?=$|[\s,.(]|에|날|까지|부터|은)(?!\s*(?:동안|간|전|뒤|후|째|정도|만에|이상|밖에|연속))"""
     )
 
     private val timeRe = Regex(
@@ -235,10 +236,12 @@ object ScheduleParser {
                 ?.let { return DateHit(it) }
         }
         (monthDayRe.find(text) ?: slashDateRe.find(text))?.let { m ->
-            safeDate(today.year, m.groupValues[1].toInt(), m.groupValues[2].toInt())?.let { d ->
-                // 지난 지 두 달이 넘은 날짜는 내년 날짜로 본다. 최근에 지난 날짜는 지난 일의 기록.
-                return DateHit(if (d.isBefore(today.minusDays(60))) d.plusYears(1) else d)
-            }
+            val month = m.groupValues[1].toInt()
+            val day = m.groupValues[2].toInt()
+            // 올해 없는 날짜(2월 29일)는 그 날짜가 있는 가장 가까운 해로. 2월 30일처럼 아예 없으면 날짜가 아니다.
+            val d = (0..4).firstNotNullOfOrNull { safeDate(today.year + it, month, day) } ?: return null
+            // 지난 지 두 달이 넘은 날짜는 내년 날짜로 본다. 최근에 지난 날짜는 지난 일의 기록.
+            return DateHit(if (d.isBefore(today.minusDays(60))) d.plusYears(1) else d)
         }
         nextMonthDayRe.find(text)?.let { m ->
             val next = today.plusMonths(1)
@@ -255,6 +258,9 @@ object ScheduleParser {
         }
         relDayWordRe.find(text)?.let { m ->
             return DateHit(today.plusDays(korDays.getValue(m.groupValues[1])))
+        }
+        relMonthWordRe.find(text)?.let { m ->
+            return DateHit(today.plusMonths(korNum.getValue(m.groupValues[1]).toLong()))
         }
         weekRe.find(text)?.let { m ->
             val weeks = when (m.groupValues[1]) {
