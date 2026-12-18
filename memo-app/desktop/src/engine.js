@@ -70,7 +70,8 @@ const Engine = (() => {
       '보내기', '신청', '예매', '청소', '빨래', '정리', '수리', '맡기', '찾으러', '반납',
       '연락', '전화', '갱신', '등록']],
   ];
-  const moneyAmount = /\d[\d,]*\s*(만\s*원|천\s*원|원)/;
+  // "35만원", "12,000원", 말로 입력한 "삼만원"
+  const moneyAmount = /\d[\d,]*\s*(만\s*원|천\s*원|원)|[일이삼사오육칠팔구십백천만]{2,}\s*원/;
   const endsWithNounForm = /[가-힣]기[\s.!]*$/;
 
   function classify(text, hasSchedule = false) {
@@ -139,7 +140,7 @@ const Engine = (() => {
   const timeRe = new RegExp(
     `(?:${MER}\\s*)?((?<!\\d)\\d{1,2}|(?<![가-힣])(?:열한|열두|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열))\\s*시(?!간)\\s*(?:(\\d{1,2})\\s*분|(반))?`, 'g');
   const colonTimeRe = new RegExp(`(?:${MER}\\s*)?(?<![\\d:])(\\d{1,2}):(\\d{2})(?![\\d:])`, 'g');
-  const periodRe = /(아침|점심|저녁|밤)(?=에|때|\s|$)/;
+  const periodRe = /(오전|오후|아침|점심|저녁|밤)(?=에|때|\s|$)/;
   const weekdaysRepeatRe = /(?:평일|주중)\s*(?:마다|매일|에는)|매일\s*평일/;
   const yearlyRe = /매년|해마다|매해/;
   const monthlyRe = /매달|매월|달마다/;
@@ -149,13 +150,48 @@ const Engine = (() => {
 
   const num = (s) => (/^\d+$/.test(s) ? parseInt(s, 10) : korNum[s]);
 
-  const normalize = (raw) => raw
-    .replaceAll('내일모레', '모레')
-    .replaceAll('낼모레', '모레')
+  const normalize = (raw) => spokenNumbers(raw
+    .replace(/(?:내일|낼)\s*모레/g, '모레')
     .replace(/(?<![가-힣])낼(?=\s|$)/g, '내일')
     .replaceAll('담주', '다음 주')
     .replaceAll('담달', '다음 달')
-    .replace(new RegExp(`([${WEEKDAYS}])욜`, 'g'), '$1요일');
+    .replace(new RegExp(`([${WEEKDAYS}])욜`, 'g'), '$1요일'));
+
+  // ---- 말로 입력한 문장: 한글로 받아 적힌 숫자를 아라비아 숫자로 ----
+  // 날짜·시간 단위 바로 앞에 붙은 것만 바꾼다. ("오일 교환", "이분" 같은 낱말은 건드리지 않는다)
+  const SINO = '[일이삼사오육칠팔구십]';
+  const NATIVE_HOUR = '(?:열한|열두|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)';
+  const sinoDigit = { 일: 1, 이: 2, 삼: 3, 사: 4, 오: 5, 육: 6, 칠: 7, 팔: 8, 구: 9 };
+  const sinoShape = /^(?:([이삼사오육칠팔구])?(십))?([일이삼사오육칠팔구])?$/;
+  const gluedMeridiemRe = new RegExp(`${MER}(?=${NATIVE_HOUR}\\s*시(?!간))`, 'g');
+  const spokenMonthDayRe = new RegExp(`(?<![가-힣\\d])(시|유|${SINO}{1,2}|\\d{1,2})\\s*월\\s*(${SINO}{1,3}|\\d{1,2})\\s*일`, 'g');
+  const spokenMinuteAfterHourRe = new RegExp(`시\\s*(${SINO}{1,3})\\s*분`, 'g');
+  const spokenRelMinuteRe = new RegExp(`(?<![가-힣])(${SINO}{1,3})\\s*분(?=\\s*(?:뒤|후|있다가|이따가))`, 'g');
+  const spokenRelDayRe = new RegExp(`(?<![가-힣])(${SINO}{1,3})\\s*(일|주일|주|개월)(?=\\s*(?:뒤|후))`, 'g');
+  const spokenDayRe = new RegExp(`(?<![가-힣])(${SINO}{2,3})\\s*일(?=$|[\\s,.(]|에|날|까지|부터|은)`, 'g');
+
+  /** "이십오" → 25, "시"(시월) → 10, "유"(유월) → 6, "12" → 12. 숫자가 아니면 null. */
+  function sino(s) {
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    if (s === '시') return 10;
+    if (s === '유') return 6;
+    const m = s ? sinoShape.exec(s) : null;
+    if (!m) return null;
+    const tens = m[2] ? (m[1] ? sinoDigit[m[1]] : 1) * 10 : 0;
+    return tens + (m[3] ? sinoDigit[m[3]] : 0);
+  }
+
+  const spokenNumbers = (text) => text
+    .replace(gluedMeridiemRe, (v) => v + ' ') // "오후세시" → "오후 세시"
+    .replace(spokenMonthDayRe, (v, a, b) => {
+      const mo = sino(a);
+      const d = sino(b);
+      return mo === null || d === null || mo < 1 || mo > 12 || d < 1 || d > 31 ? v : `${mo}월 ${d}일`;
+    })
+    .replace(spokenMinuteAfterHourRe, (v, a) => (sino(a) === null ? v : `시 ${sino(a)}분`))
+    .replace(spokenRelMinuteRe, (v, a) => (sino(a) === null ? v : `${sino(a)}분`))
+    .replace(spokenRelDayRe, (v, a, unit) => (sino(a) === null ? v : `${sino(a)}${unit}`))
+    .replace(spokenDayRe, (v, a) => { const d = sino(a); return d !== null && d >= 1 && d <= 31 ? `${d}일` : v; });
 
   /** 문장에서 일정을 찾는다. now 와 결과의 dateTime 은 벽시계 시각. 없으면 null. */
   function parse(raw, now) {
@@ -346,7 +382,7 @@ const Engine = (() => {
   function findPeriod(text) {
     const m = periodRe.exec(text);
     if (!m) return null;
-    const hour = { 아침: 8, 점심: 12, 저녁: 19 }[m[1]] ?? 21;
+    const hour = { 오전: 9, 오후: 14, 아침: 8, 점심: 12, 저녁: 19 }[m[1]] ?? 21;
     return { hour, minute: 0, ambiguous: false, dayAdd: 0 };
   }
 

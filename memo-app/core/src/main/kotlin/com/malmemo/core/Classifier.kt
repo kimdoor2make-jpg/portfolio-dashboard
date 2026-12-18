@@ -63,7 +63,8 @@ object Classifier {
         ),
     )
 
-    private val moneyAmount = Regex("""\d[\d,]*\s*(만\s*원|천\s*원|원)""")
+    // "35만원", "12,000원", 말로 입력한 "삼만원"
+    private val moneyAmount = Regex("""\d[\d,]*\s*(만\s*원|천\s*원|원)|[일이삼사오육칠팔구십백천만]{2,}\s*원""")
     private val endsWithNounForm = Regex("""[가-힣]기[\s.!]*$""")
 
     fun classify(text: String, hasSchedule: Boolean = false): Category {

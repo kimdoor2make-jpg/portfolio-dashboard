@@ -101,7 +101,7 @@ object ScheduleParser {
         """(?:$MER\s*)?((?<!\d)\d{1,2}|(?<![가-힣])(?:열한|열두|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열))\s*시(?!간)\s*(?:(\d{1,2})\s*분|(반))?"""
     )
     private val colonTimeRe = Regex("""(?:$MER\s*)?(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])""")
-    private val periodRe = Regex("""(아침|점심|저녁|밤)(?=에|때|\s|$)""")
+    private val periodRe = Regex("""(오전|오후|아침|점심|저녁|밤)(?=에|때|\s|$)""")
 
     private val weekdaysRepeatRe = Regex("""(?:평일|주중)\s*(?:마다|매일|에는)|매일\s*평일""")
     private val yearlyRe = Regex("""매년|해마다|매해""")
@@ -197,13 +197,54 @@ object ScheduleParser {
         return ParsedSchedule(first, allDay, repeat)
     }
 
-    private fun normalize(raw: String): String = raw
-        .replace("내일모레", "모레")
-        .replace("낼모레", "모레")
-        .replace(Regex("""(?<![가-힣])낼(?=\s|$)"""), "내일")
-        .replace("담주", "다음 주")
-        .replace("담달", "다음 달")
-        .replace(Regex("""([$WEEKDAYS])욜"""), "$1요일")
+    private fun normalize(raw: String): String = spokenNumbers(
+        raw
+            .replace(Regex("""(?:내일|낼)\s*모레"""), "모레")
+            .replace(Regex("""(?<![가-힣])낼(?=\s|$)"""), "내일")
+            .replace("담주", "다음 주")
+            .replace("담달", "다음 달")
+            .replace(Regex("""([$WEEKDAYS])욜"""), "$1요일")
+    )
+
+    // ---- 말로 입력한 문장: 한글로 받아 적힌 숫자를 아라비아 숫자로 ----
+    // 음성 인식은 "십이월 이십오일", "오후세시 삼십분", "삼십분 뒤" 처럼 숫자를 한글로 적어 줄 때가 많다.
+    // 날짜·시간 단위 바로 앞에 붙은 것만 바꾼다. ("오일 교환", "이분" 같은 낱말은 건드리지 않는다)
+
+    private const val SINO = "[일이삼사오육칠팔구십]"
+    private const val NATIVE_HOUR = "(?:열한|열두|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)"
+    private val sinoDigit = mapOf('일' to 1, '이' to 2, '삼' to 3, '사' to 4, '오' to 5, '육' to 6, '칠' to 7, '팔' to 8, '구' to 9)
+    private val sinoShape = Regex("""(?:([이삼사오육칠팔구])?(십))?([일이삼사오육칠팔구])?""")
+
+    private val gluedMeridiemRe = Regex("""$MER(?=$NATIVE_HOUR\s*시(?!간))""")
+    private val spokenMonthDayRe = Regex("""(?<![가-힣\d])(시|유|$SINO{1,2}|\d{1,2})\s*월\s*($SINO{1,3}|\d{1,2})\s*일""")
+    private val spokenMinuteAfterHourRe = Regex("""시\s*($SINO{1,3})\s*분""")
+    private val spokenRelMinuteRe = Regex("""(?<![가-힣])($SINO{1,3})\s*분(?=\s*(?:뒤|후|있다가|이따가))""")
+    private val spokenRelDayRe = Regex("""(?<![가-힣])($SINO{1,3})\s*(일|주일|주|개월)(?=\s*(?:뒤|후))""")
+    private val spokenDayRe = Regex("""(?<![가-힣])($SINO{2,3})\s*일(?=$|[\s,.(]|에|날|까지|부터|은)""")
+
+    /** "이십오" → 25, "시"(시월) → 10, "유"(유월) → 6, "12" → 12. 숫자가 아니면 null. */
+    private fun sino(s: String): Int? {
+        s.toIntOrNull()?.let { return it }
+        if (s == "시") return 10
+        if (s == "유") return 6
+        if (s.isEmpty()) return null
+        val m = sinoShape.matchEntire(s) ?: return null
+        val tens = if (m.groupValues[2].isEmpty()) 0 else (m.groupValues[1].firstOrNull()?.let { sinoDigit[it] } ?: 1) * 10
+        val ones = m.groupValues[3].firstOrNull()?.let { sinoDigit[it] } ?: 0
+        return tens + ones
+    }
+
+    private fun spokenNumbers(text: String): String = text
+        .replace(gluedMeridiemRe) { it.value + " " } // "오후세시" → "오후 세시"
+        .replace(spokenMonthDayRe) { m ->
+            val month = sino(m.groupValues[1])
+            val day = sino(m.groupValues[2])
+            if (month == null || day == null || month !in 1..12 || day !in 1..31) m.value else "${month}월 ${day}일"
+        }
+        .replace(spokenMinuteAfterHourRe) { m -> sino(m.groupValues[1])?.let { "시 ${it}분" } ?: m.value }
+        .replace(spokenRelMinuteRe) { m -> sino(m.groupValues[1])?.let { "${it}분" } ?: m.value }
+        .replace(spokenRelDayRe) { m -> sino(m.groupValues[1])?.let { "$it${m.groupValues[2]}" } ?: m.value }
+        .replace(spokenDayRe) { m -> sino(m.groupValues[1])?.takeIf { it in 1..31 }?.let { "${it}일" } ?: m.value }
 
     private fun num(s: String): Int? = s.toIntOrNull() ?: korNum[s]
 
@@ -328,6 +369,8 @@ object ScheduleParser {
     private fun findPeriod(text: String): TimeHit? {
         val m = periodRe.find(text) ?: return null
         val hour = when (m.groupValues[1]) {
+            "오전" -> 9
+            "오후" -> 14
             "아침" -> 8
             "점심" -> 12
             "저녁" -> 19

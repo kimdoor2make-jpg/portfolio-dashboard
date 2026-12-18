@@ -205,22 +205,23 @@
     const text = $('input').value;
     const status = $('status');
     status.classList.toggle('err', !!notice && !listening);
-    if (listening) status.textContent = '듣고 있어요… 말씀하세요. 끝나면 마이크를 다시 누르세요.';
-    else if (notice) status.textContent = notice;
+    if (notice && !listening) status.textContent = notice;
     else if (text.trim()) {
       const r = Engine.analyze(text);
       status.textContent = `자동 분류: ${Engine.CATEGORIES[r.category]}` +
         (r.eventAt != null ? `  ·  📅 ${formatSchedule(r.eventAt, r.allDay, r.repeat)} 🔔` : '');
     } else status.textContent = '';
-    $('saveBtn').disabled = !text.trim() || listening;
+    if (listening) status.textContent = '🔴 듣는 중 · 마이크를 다시 누를 때까지 계속 받아 적습니다' + (status.textContent ? '   ' + status.textContent : '');
+    $('saveBtn').disabled = !text.trim();
     $('micBtn').classList.toggle('rec', listening);
   }
   function submit() {
     const text = $('input').value;
-    if (!text.trim() || listening) return;
+    if (!text.trim()) return;
     addMemo(text);
     $('input').value = '';
     notice = null;
+    resetSpeech(); // 마이크가 켜져 있으면 그대로 두고 다음 기록을 이어서 받는다
     autosize();
     renderStatus();
   }
@@ -231,29 +232,78 @@
   }
 
   // 말로 입력: 브라우저가 지원할 때만 보인다. (브라우저 음성 인식은 대개 인터넷이 필요하다.)
+  // 마이크는 한 번 켜면 다시 누를 때까지 켜져 있다. 말이 끊겨 브라우저가 듣기를 끝내면 곧바로 다시 듣는다.
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   let recognition = null;
-  function toggleMic() {
-    if (listening) { recognition.stop(); return; }
-    const base = $('input').value.trim();
+  let spokenBase = '';   // 이미 확정된 글
+  let sessionFinal = ''; // 지금 듣는 회차에서 확정된 말
+  let quickEnds = 0;
+  let sessionStartedAt = 0;
+  const joinSpoken = (a, b) => (a && b ? `${a} ${b}` : a || b);
+
+  function listenOnce() {
     recognition = new SpeechRecognition();
     recognition.lang = 'ko-KR';
     recognition.interimResults = true;
+    recognition.continuous = true;
+    sessionFinal = '';
+    sessionStartedAt = Date.now();
+    const mine = recognition;
     recognition.onresult = (e) => {
-      const spoken = Array.from(e.results).map((r) => r[0].transcript).join('');
-      $('input').value = base && spoken ? `${base} ${spoken}` : base || spoken;
+      if (mine !== recognition) return;
+      let finals = '';
+      let interim = '';
+      for (const r of e.results) (r.isFinal ? (finals += r[0].transcript) : (interim += r[0].transcript));
+      sessionFinal = finals.trim();
+      $('input').value = joinSpoken(spokenBase, joinSpoken(sessionFinal, interim.trim()));
       autosize();
+      renderStatus();
     };
     recognition.onerror = (e) => {
-      notice = e.error === 'not-allowed' ? '말로 입력하려면 마이크 권한을 허용해 주세요.'
+      if (mine !== recognition) return;
+      if (e.error === 'no-speech' || e.error === 'aborted') return; // 말이 없었을 뿐: 계속 듣는다
+      listening = false;
+      notice = e.error === 'not-allowed' || e.error === 'service-not-allowed' ? '말로 입력하려면 마이크 권한을 허용해 주세요.'
         : e.error === 'network' ? '이 브라우저의 음성 인식은 인터넷이 필요합니다. 글로 입력해 주세요.'
-          : e.error === 'no-speech' ? '말소리를 듣지 못했어요. 다시 눌러 말해 주세요.' : `음성 인식에 실패했습니다. (${e.error})`;
+          : e.error === 'audio-capture' ? '마이크를 찾을 수 없습니다.' : `음성 인식에 실패했습니다. (${e.error})`;
     };
-    recognition.onend = () => { listening = false; renderStatus(); };
+    recognition.onend = () => {
+      if (mine !== recognition) return;
+      spokenBase = $('input').value.trim();
+      // 켜자마자 끝나기를 되풀이하면 그만둔다.
+      quickEnds = Date.now() - sessionStartedAt < 500 ? quickEnds + 1 : 0;
+      if (listening && quickEnds > 5) { listening = false; notice = '음성 인식을 이어 갈 수 없습니다. 잠시 뒤 다시 눌러 주세요.'; }
+      if (listening) setTimeout(() => { if (listening && mine === recognition) startSession(); }, 150);
+      renderStatus();
+    };
+    recognition.start();
+  }
+  function startSession() {
+    try { listenOnce(); } catch (e) { listening = false; notice = '음성 인식을 시작하지 못했습니다.'; renderStatus(); }
+  }
+  function toggleMic() {
+    if (listening) {
+      // 누르는 즉시 끈다. 말하던 부분은 마저 받아 적는다.
+      listening = false;
+      try { recognition.stop(); } catch (e) { /* 이미 끝남 */ }
+      renderStatus();
+      return;
+    }
+    spokenBase = $('input').value.trim();
     notice = null;
+    quickEnds = 0;
     listening = true;
     renderStatus();
-    try { recognition.start(); } catch (e) { listening = false; notice = '음성 인식을 시작하지 못했습니다.'; renderStatus(); }
+    startSession();
+  }
+  /** 저장했거나 손으로 고쳤을 때: 듣던 말이 다음 기록에 섞이지 않게 새로 듣는다. */
+  function resetSpeech() {
+    spokenBase = $('input').value.trim();
+    if (!recognition) return;
+    const old = recognition;
+    recognition = null;
+    try { old.abort(); } catch (e) { /* 이미 끝남 */ }
+    if (listening) startSession();
   }
 
   // ---- 알람 ---------------------------------------------------------------
@@ -409,7 +459,7 @@
 
   // ---- 이벤트 연결 --------------------------------------------------------
   document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => { tab = t.dataset.tab; render(); }));
-  $('input').addEventListener('input', () => { notice = null; autosize(); renderStatus(); });
+  $('input').addEventListener('input', () => { notice = null; resetSpeech(); autosize(); renderStatus(); });
   $('input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); }
   });

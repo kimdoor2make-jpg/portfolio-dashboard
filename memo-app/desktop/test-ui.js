@@ -122,6 +122,57 @@ const path = require('path');
   const caps = await page.evaluate(() => ({ secure: isSecureContext, picker: 'showOpenFilePicker' in window, notify: 'Notification' in window }));
   console.log('브라우저 기능:', JSON.stringify(caps));
 
+  // 마이크: 한 번 켜면 다시 누를 때까지 켜져 있다 (가짜 음성 인식기로 확인)
+  const mic = await browser.newPage();
+  mic.on('pageerror', (e) => errors.push(e.message));
+  await mic.addInitScript(() => {
+    window.__rec = [];
+    window.SpeechRecognition = class {
+      constructor() { window.__rec.push(this); this.ended = false; }
+      start() { this.started = true; }
+      stop() { this.end(); }
+      abort() { this.ended = true; }               // 버린다: 결과도 끝남 알림도 보내지 않는다
+      end() { if (!this.ended) { this.ended = true; this.onend && this.onend(); } }
+      say(finals, interim) {
+        const results = finals.map((t) => Object.assign([{ transcript: t }], { isFinal: true }));
+        if (interim) results.push(Object.assign([{ transcript: interim }], { isFinal: false }));
+        this.onresult({ results });
+      }
+    };
+  });
+  await mic.goto('file://' + path.join(__dirname, 'malmemo.html'));
+  const last = (fn, ...args) => mic.evaluate(([f, a]) => { const r = window.__rec[window.__rec.length - 1]; return r[f](...a); }, [fn, args]);
+  const count = () => mic.evaluate(() => window.__rec.length);
+  const value = () => mic.inputValue('#input');
+  const isOn = () => mic.evaluate(() => document.getElementById('micBtn').classList.contains('rec'));
+
+  await mic.click('#micBtn');
+  assert.strictEqual(await isOn(), true);
+  await last('say', ['내일 오후 세시에'], '치과');
+  assert.strictEqual(await value(), '내일 오후 세시에 치과');
+  // 말이 끊겨 브라우저가 듣기를 끝내도 꺼지지 않고 곧바로 다시 듣는다
+  await mic.waitForTimeout(600);
+  await last('end');
+  await mic.waitForTimeout(400);
+  assert.strictEqual(await isOn(), true);
+  assert.strictEqual(await count(), 2);
+  await last('say', ['예약'], '');
+  assert.strictEqual(await value(), '내일 오후 세시에 치과 예약');
+  assert.match(await mic.textContent('#status'), /듣는 중.*건강.*12월 19일.*오후 3:00/); // 말투("세시")도 일정으로 읽는다
+  // 켜 둔 채 저장하면 다음 기록을 이어서 받고, 앞말이 섞이지 않는다
+  await mic.click('#saveBtn');
+  assert.strictEqual(await value(), '');
+  assert.strictEqual(await isOn(), true);
+  await last('say', ['우유 사기'], '');
+  assert.strictEqual(await value(), '우유 사기');
+  // 다시 누르면 바로 꺼지고 더는 다시 듣지 않는다
+  const before = await count();
+  await mic.click('#micBtn');
+  assert.strictEqual(await isOn(), false);
+  await mic.waitForTimeout(400);
+  assert.strictEqual(await count(), before);
+  assert.strictEqual(await value(), '우유 사기');
+
   assert.deepStrictEqual(errors, []);
   await browser.close();
   console.log('통과: 화면 테스트');

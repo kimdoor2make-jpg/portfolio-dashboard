@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -84,10 +85,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.malmemo.core.Category
 import com.malmemo.core.MemoAnalyzer
 import com.malmemo.core.Repeat
@@ -521,17 +526,37 @@ private fun InputBar(onSave: (String) -> Unit) {
     val speech = remember { SpeechInput(context) }
     DisposableEffect(Unit) { onDispose { speech.destroy() } }
 
+    // 듣는 동안에는 화면이 꺼지지 않게 한다.
+    val view = LocalView.current
+    DisposableEffect(listening) {
+        view.keepScreenOn = listening
+        onDispose { view.keepScreenOn = false }
+    }
+    // 앱이 화면에서 사라지면 마이크를 끈다. (뒤에서 몰래 듣지 않는다)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && listening) {
+                listening = false
+                speech.cancel()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun join(spoken: String): String =
         if (spokenBase.isBlank()) spoken else if (spoken.isBlank()) spokenBase else "$spokenBase $spoken"
 
+    // 마이크는 한 번 켜면 다시 누를 때까지 켜져 있다. 말이 끊겨도 계속 듣고, 들은 말은 이어 붙인다.
     fun startListening() {
         spokenBase = text.trim()
         notice = null
         listening = true
         speech.start(
             onPartial = { text = join(it) },
-            onFinal = { text = join(it); listening = false },
-            onError = { notice = it; listening = false },
+            onSegment = { spokenBase = join(it); text = spokenBase },
+            onStopped = { notice = it; listening = false },
         )
     }
 
@@ -552,11 +577,18 @@ private fun InputBar(onSave: (String) -> Unit) {
                 .padding(horizontal = 8.dp, vertical = 8.dp),
         ) {
             val status = when {
-                listening -> "듣고 있어요… 말씀하세요. 끝나면 마이크를 다시 누르세요."
-                notice != null -> notice
+                notice != null && !listening -> notice
                 preview != null -> "자동 분류: ${preview.category.label}" +
                     (preview.eventAt?.let { "  ·  📅 " + formatSchedule(it, preview.allDay, preview.repeat) + " 🔔" } ?: "")
                 else -> null
+            }
+            if (listening) {
+                Text(
+                    "🔴 듣는 중 · 마이크를 다시 누를 때까지 계속 받아 적습니다",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 2.dp),
+                )
             }
             if (status != null) {
                 Text(
@@ -571,6 +603,8 @@ private fun InputBar(onSave: (String) -> Unit) {
                 FilledTonalIconButton(
                     onClick = {
                         if (listening) {
+                            // 누르는 즉시 꺼진 것으로 보여 준다. 말하던 토막은 마저 받아 적는다.
+                            listening = false
                             speech.stop()
                         } else if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
                             PackageManager.PERMISSION_GRANTED
@@ -584,28 +618,39 @@ private fun InputBar(onSave: (String) -> Unit) {
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
                     ) else IconButtonDefaults.filledTonalIconButtonColors(),
+                    modifier = Modifier.size(56.dp),
                 ) {
                     Icon(
                         painterResource(R.drawable.ic_mic),
                         contentDescription = if (listening) "듣기 끝내기" else "말로 입력",
+                        modifier = Modifier.size(28.dp),
                     )
                 }
                 Spacer(Modifier.width(8.dp))
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it; notice = null },
+                    onValueChange = {
+                        text = it
+                        notice = null
+                        // 손으로 고친 내용 뒤에 이어서 받아 적는다. 꺼진 뒤라면 늦게 오는 결과는 버린다.
+                        if (listening) spokenBase = it.trim() else speech.cancel()
+                    },
                     placeholder = { Text("메모를 쓰거나 말해 보세요") },
                     modifier = Modifier.weight(1f),
                     maxLines = 5,
                 )
                 Spacer(Modifier.width(8.dp))
                 FilledIconButton(
-                    enabled = text.isNotBlank() && !listening,
+                    enabled = text.isNotBlank(),
                     onClick = {
                         onSave(text)
                         text = ""
+                        spokenBase = ""
                         notice = null
+                        // 마이크가 켜져 있으면 그대로 두고 다음 기록을 이어서 받는다.
+                        if (listening) speech.startFresh() else speech.cancel()
                     },
+                    modifier = Modifier.size(56.dp),
                 ) {
                     Icon(Icons.Filled.Check, contentDescription = "기록하기")
                 }
