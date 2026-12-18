@@ -6,7 +6,7 @@ import java.time.ZoneId
 
 /** 문장 하나를 읽어 분류와 일정을 한 번에 뽑아낸다. */
 object MemoAnalyzer {
-    data class Result(val category: Category, val eventAt: Long?, val allDay: Boolean)
+    data class Result(val category: Category, val eventAt: Long?, val allDay: Boolean, val repeat: Repeat)
 
     fun analyze(
         text: String,
@@ -19,6 +19,7 @@ object MemoAnalyzer {
             category = Classifier.classify(text, schedule != null),
             eventAt = schedule?.dateTime?.atZone(zone)?.toInstant()?.toEpochMilli(),
             allDay = schedule?.allDay ?: false,
+            repeat = schedule?.repeat ?: Repeat.NONE,
         )
     }
 }

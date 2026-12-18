@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.malmemo.core.Repeat
 import java.time.Instant
 import java.time.ZoneId
 
@@ -29,30 +30,41 @@ object AlarmScheduler {
     /** 하루 종일 일정은 그 날 이 시각에 알린다. */
     const val ALL_DAY_ALARM_HOUR = 9
     private const val EXTRA_ID = "memo_id"
+    private const val EXTRA_OCCURRENCE = "occurrence"
 
-    /** 이 메모의 알람이 울릴 시각. 울릴 일이 없으면 null. */
-    fun triggerAt(memo: Memo, leadMinutes: Int, now: Long): Long? {
-        val eventAt = memo.eventAt ?: return null
-        if (!memo.alarmOn) return null
-        if (memo.allDay) {
-            val zone = ZoneId.systemDefault()
-            val at = Instant.ofEpochMilli(eventAt).atZone(zone).toLocalDate()
-                .atTime(ALL_DAY_ALARM_HOUR, 0).atZone(zone).toInstant().toEpochMilli()
-            return if (at > now) at else null
+    /** 다음에 울릴 알람: 울리는 시각(triggerAt)과 그 알람이 알리는 일정 회차(occurrence). */
+    data class Next(val triggerAt: Long, val occurrence: Long)
+
+    /**
+     * 이 메모의 다음 알람. 울릴 일이 없으면 null.
+     * afterOccurrence 를 주면 그 회차보다 뒤의 회차만 본다(방금 울린 반복 일정의 다음 회차를 걸 때).
+     */
+    fun next(memo: Memo, leadMinutes: Int, now: Long, afterOccurrence: Long? = null): Next? {
+        if (memo.eventAt == null || !memo.alarmOn) return null
+        val zone = ZoneId.systemDefault()
+        var after = afterOccurrence ?: if (memo.allDay) startOfDay(now) - 1 else now - 1
+        repeat(3) {
+            val occurrence = memo.occurrenceAfter(after) ?: return null
+            val trigger = if (memo.allDay) {
+                Instant.ofEpochMilli(occurrence).atZone(zone).toLocalDate()
+                    .atTime(ALL_DAY_ALARM_HOUR, 0).atZone(zone).toInstant().toEpochMilli()
+            } else {
+                val early = occurrence - leadMinutes * 60_000L
+                // 미리 알릴 시각은 지났지만 일정은 아직 남았으면 정시에 알린다.
+                if (early > now) early else occurrence
+            }
+            if (trigger > now) return Next(trigger, occurrence)
+            after = occurrence
         }
-        val early = eventAt - leadMinutes * 60_000L
-        return when {
-            early > now -> early
-            eventAt > now -> eventAt // 미리 알릴 시각은 지났지만 일정은 아직 남았을 때
-            else -> null
-        }
+        return null
     }
 
-    fun schedule(context: Context, memo: Memo) {
+    fun schedule(context: Context, memo: Memo, afterOccurrence: Long? = null) {
         cancel(context, memo.id)
-        val at = triggerAt(memo, Settings.leadMinutes(context), System.currentTimeMillis()) ?: return
+        val next = next(memo, Settings.leadMinutes(context), System.currentTimeMillis(), afterOccurrence) ?: return
+        val at = next.triggerAt
         val alarms = context.getSystemService(AlarmManager::class.java)
-        val fire = firePendingIntent(context, memo.id)
+        val fire = firePendingIntent(context, memo.id, next.occurrence)
         if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) {
             // 절전(Doze) 중에도 정확한 시각에 울린다.
             alarms.setAlarmClock(AlarmManager.AlarmClockInfo(at, openAppPendingIntent(context)), fire)
@@ -71,8 +83,11 @@ object AlarmScheduler {
 
     fun memoId(intent: Intent): Long = intent.getLongExtra(EXTRA_ID, -1)
 
-    private fun firePendingIntent(context: Context, memoId: Long): PendingIntent {
+    fun occurrence(intent: Intent): Long? = intent.getLongExtra(EXTRA_OCCURRENCE, -1).takeIf { it >= 0 }
+
+    private fun firePendingIntent(context: Context, memoId: Long, occurrence: Long? = null): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).putExtra(EXTRA_ID, memoId)
+        if (occurrence != null) intent.putExtra(EXTRA_OCCURRENCE, occurrence)
         return PendingIntent.getBroadcast(
             context, memoId.toInt(), intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
@@ -96,12 +111,12 @@ object Notifications {
         context.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    fun show(context: Context, memo: Memo) {
+    fun show(context: Context, memo: Memo, occurrence: Long? = null) {
         ensureChannel(context)
-        val eventAt = memo.eventAt ?: return
+        val eventAt = occurrence ?: memo.eventAt ?: return
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bell)
-            .setContentTitle(formatEvent(eventAt, memo.allDay))
+            .setContentTitle(formatSchedule(eventAt, memo.allDay, memo.repeat))
             .setContentText(memo.text)
             .setStyle(Notification.BigTextStyle().bigText(memo.text))
             .setCategory(Notification.CATEGORY_REMINDER)
@@ -115,11 +130,14 @@ object Notifications {
     }
 }
 
-/** 알람 시각이 되면 알림을 띄운다. */
+/** 알람 시각이 되면 알림을 띄우고, 반복 일정이면 다음 회차 알람을 건다. */
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val memo = MemoDb.get(context).get(AlarmScheduler.memoId(intent)) ?: return
-        if (memo.alarmOn && memo.eventAt != null) Notifications.show(context, memo)
+        if (!memo.alarmOn || memo.eventAt == null) return
+        val occurrence = AlarmScheduler.occurrence(intent) ?: memo.eventAt
+        Notifications.show(context, memo, occurrence)
+        if (memo.repeat != Repeat.NONE) AlarmScheduler.schedule(context, memo, afterOccurrence = occurrence)
     }
 }
 

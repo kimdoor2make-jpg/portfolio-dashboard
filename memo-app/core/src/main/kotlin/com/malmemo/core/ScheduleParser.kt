@@ -5,10 +5,51 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 
-/** 문장에서 찾아낸 일정. allDay 이면 dateTime 은 그 날 0시. */
-data class ParsedSchedule(val dateTime: LocalDateTime, val allDay: Boolean)
+/** 일정이 되풀이되는 주기. DB에는 name 으로 저장한다. */
+enum class Repeat(val label: String) {
+    NONE("반복 없음"),
+    DAILY("매일"),
+    WEEKDAYS("평일"),
+    WEEKLY("매주"),
+    MONTHLY("매달"),
+    YEARLY("매년");
+
+    companion object {
+        fun fromName(name: String?): Repeat = entries.firstOrNull { it.name == name } ?: NONE
+    }
+}
+
+/**
+ * 문장에서 찾아낸 일정. allDay 이면 dateTime 은 그 날 0시.
+ * 반복 일정이면 dateTime 은 첫 번째 회차.
+ */
+data class ParsedSchedule(val dateTime: LocalDateTime, val allDay: Boolean, val repeat: Repeat = Repeat.NONE)
+
+object Recurrence {
+    /**
+     * anchor 에서 시작해 repeat 주기로 되풀이되는 회차 가운데 after 보다 뒤인 첫 회차.
+     * 반복이 아니면 anchor 가 after 보다 뒤일 때만 anchor.
+     */
+    fun next(anchor: LocalDateTime, repeat: Repeat, after: LocalDateTime): LocalDateTime? {
+        if (repeat == Repeat.NONE) return if (anchor.isAfter(after)) anchor else null
+        val unit = when (repeat) {
+            Repeat.DAILY, Repeat.WEEKDAYS -> ChronoUnit.DAYS
+            Repeat.WEEKLY -> ChronoUnit.WEEKS
+            Repeat.MONTHLY -> ChronoUnit.MONTHS
+            else -> ChronoUnit.YEARS
+        }
+        var k = maxOf(0L, unit.between(anchor, after) - 1)
+        while (true) {
+            val candidate = anchor.plus(k, unit)
+            val weekdayOk = repeat != Repeat.WEEKDAYS || candidate.dayOfWeek < DayOfWeek.SATURDAY
+            if (candidate.isAfter(after) && weekdayOk) return candidate
+            k++
+        }
+    }
+}
 
 /**
  * 한국어 문장에서 날짜·시간 표현을 찾아 일정으로 바꾼다. 인터넷이 필요 없는 규칙 기반.
@@ -18,6 +59,7 @@ data class ParsedSchedule(val dateTime: LocalDateTime, val allDay: Boolean)
  *  - 이번 주 금요일, 다음 주 화요일, 금요일, 주말
  *  - 12월 25일, 2027년 1월 5일, 12/25, 다음 달 3일, 25일
  *  - 오후 3시, 3시 반, 15:30, 저녁 7시 20분, 세 시, 정오
+ *  - 반복: 매일 8시, 평일마다 7시, 매주 월요일 10시, 금요일마다, 매달 25일, 매년 3월 5일
  *
  * 이미 지나간 때(어제, 과거형 문장 등)는 일정으로 만들지 않는다.
  */
@@ -60,10 +102,20 @@ object ScheduleParser {
     private val colonTimeRe = Regex("""(?:$MER\s*)?(?<![\d:])(\d{1,2}):(\d{2})(?![\d:])""")
     private val periodRe = Regex("""(아침|점심|저녁|밤)(?=에|때|\s|$)""")
 
+    private val weekdaysRepeatRe = Regex("""(?:평일|주중)\s*(?:마다|매일|에는)|매일\s*평일""")
+    private val yearlyRe = Regex("""매년|해마다|매해""")
+    private val monthlyRe = Regex("""매달|매월|달마다""")
+    private val monthlyDayRe = Regex("""(?:매달|매월|달마다)\s*(\d{1,2})\s*일""")
+    private val weeklyRe = Regex("""매주|주마다|[$WEEKDAYS]요일\s*마다""")
+    private val dailyRe = Regex("""매일|날마다|맨날""")
+
     fun parse(raw: String, now: LocalDateTime): ParsedSchedule? {
         val text = normalize(raw)
         val base = now.withSecond(0).withNano(0)
         val today = base.toLocalDate()
+
+        val repeat = findRepeat(text)
+        if (repeat != Repeat.NONE) return parseRepeating(text, base, repeat)
 
         relative(text, base)?.let { return ParsedSchedule(it, false) }
 
@@ -102,6 +154,46 @@ object ScheduleParser {
             return ParsedSchedule(dt, false)
         }
         return null
+    }
+
+    private fun findRepeat(text: String): Repeat = when {
+        weekdaysRepeatRe.containsMatchIn(text) -> Repeat.WEEKDAYS
+        yearlyRe.containsMatchIn(text) -> Repeat.YEARLY
+        monthlyRe.containsMatchIn(text) -> Repeat.MONTHLY
+        weeklyRe.containsMatchIn(text) -> Repeat.WEEKLY
+        dailyRe.containsMatchIn(text) -> Repeat.DAILY
+        else -> Repeat.NONE
+    }
+
+    /** "매주 월요일 10시" 같은 반복 일정. 결과의 dateTime 은 앞으로 올 첫 회차. */
+    private fun parseRepeating(text: String, base: LocalDateTime, repeat: Repeat): ParsedSchedule? {
+        if (isPastTense(text)) return null
+        val today = base.toLocalDate()
+        val timeHit = findTime(text) ?: findPeriod(text)
+        val startDate: LocalDate = when (repeat) {
+            Repeat.DAILY, Repeat.WEEKDAYS -> today
+            // 요일도 시각도 없는 "매주 ~" 는 언제인지 알 수 없다.
+            Repeat.WEEKLY -> findDate(text, today)?.date ?: if (timeHit != null) today else return null
+            Repeat.MONTHLY -> {
+                val day = monthlyDayRe.find(text)?.groupValues?.get(1)?.toInt()
+                val next = today.plusMonths(1)
+                if (day != null) {
+                    safeDate(today.year, today.monthValue, day)
+                        ?: safeDate(next.year, next.monthValue, day)
+                        ?: return null
+                } else {
+                    findDate(text, today)?.date ?: return null
+                }
+            }
+            else -> findDate(text, today)?.date ?: return null
+        }
+        val allDay = timeHit == null
+        val anchor = if (timeHit != null) startDate.atTime(timeHit.time).plusDays(timeHit.dayAdd)
+        else startDate.atStartOfDay()
+        // 시각이 있으면 지금보다 뒤, 하루 종일이면 오늘부터.
+        val after = if (allDay) today.atStartOfDay().minusSeconds(1) else base
+        val first = Recurrence.next(anchor, repeat, after) ?: return null
+        return ParsedSchedule(first, allDay, repeat)
     }
 
     private fun normalize(raw: String): String = raw

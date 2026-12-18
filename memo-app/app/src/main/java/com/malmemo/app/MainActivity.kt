@@ -8,6 +8,7 @@ import android.app.TimePickerDialog
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -40,7 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
@@ -49,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -87,6 +90,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.malmemo.core.Category
 import com.malmemo.core.MemoAnalyzer
+import com.malmemo.core.Repeat
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -148,7 +152,7 @@ fun MemoApp(vm: MemoViewModel) {
             Column {
                 TopAppBar(
                     title = { Text("말메모") },
-                    actions = { LeadTimeMenu(vm.leadMinutes, vm::changeLeadMinutes) },
+                    actions = { SettingsMenu(vm) },
                 )
                 TabRow(selectedTabIndex = tab) {
                     Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("기록") })
@@ -174,12 +178,24 @@ fun MemoApp(vm: MemoViewModel) {
     }
 }
 
-/** 일정 알람을 얼마나 미리 울릴지 고르는 메뉴. */
+/** 설정 메뉴: 알람을 얼마나 미리 울릴지, 캘린더 연동을 켤지. */
 @Composable
-private fun LeadTimeMenu(current: Int, onChange: (Int) -> Unit) {
+private fun SettingsMenu(vm: MemoViewModel) {
+    val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
+    // null 이 아니면 캘린더 고르기 창을 띄운다.
+    var calendars by remember { mutableStateOf<List<CalendarInfo>?>(null) }
+    val calendarPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            if (result.values.all { it }) {
+                calendars = CalendarSync.writableCalendars(context)
+            } else {
+                Toast.makeText(context, "캘린더 권한을 허용해야 연동할 수 있습니다.", Toast.LENGTH_LONG).show()
+            }
+        }
+
     IconButton(onClick = { open = true }) {
-        Icon(Icons.Filled.Notifications, contentDescription = "알람 시점 설정")
+        Icon(Icons.Filled.MoreVert, contentDescription = "설정")
     }
     DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
         Text(
@@ -190,12 +206,79 @@ private fun LeadTimeMenu(current: Int, onChange: (Int) -> Unit) {
         Settings.leadOptions.forEach { (minutes, label) ->
             DropdownMenuItem(
                 text = { Text(label) },
-                onClick = { onChange(minutes); open = false },
+                onClick = { vm.changeLeadMinutes(minutes); open = false },
                 trailingIcon = {
-                    if (minutes == current) Icon(Icons.Filled.Check, contentDescription = "선택됨")
+                    if (minutes == vm.leadMinutes) Icon(Icons.Filled.Check, contentDescription = "선택됨")
                 },
             )
         }
+        HorizontalDivider()
+        val calendarName = vm.calendarName
+        DropdownMenuItem(
+            text = {
+                Column {
+                    Text("캘린더 연동")
+                    Text(
+                        calendarName ?: "꺼짐 · 눌러서 켜기",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            onClick = {
+                open = false
+                when {
+                    calendarName != null -> {
+                        vm.disableCalendar()
+                        Toast.makeText(
+                            context, "캘린더 연동을 껐습니다. 이미 들어간 일정은 캘린더에 남습니다.", Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    CalendarSync.hasPermission(context) -> calendars = CalendarSync.writableCalendars(context)
+                    else -> calendarPermission.launch(CalendarSync.permissions)
+                }
+            },
+            trailingIcon = {
+                if (calendarName != null) Icon(Icons.Filled.Check, contentDescription = "켜짐")
+            },
+        )
+    }
+
+    calendars?.let { list ->
+        AlertDialog(
+            onDismissRequest = { calendars = null },
+            title = { Text(if (list.isEmpty()) "캘린더가 없습니다" else "일정을 넣을 캘린더") },
+            text = {
+                if (list.isEmpty()) {
+                    Text("일정을 써 넣을 수 있는 캘린더를 찾지 못했습니다. 휴대폰 설정에서 구글 계정을 추가하고 캘린더 동기화를 켠 뒤 다시 시도해 주세요.")
+                } else {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        list.forEach { calendar ->
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        vm.enableCalendar(calendar)
+                                        calendars = null
+                                        Toast.makeText(
+                                            context, "이제 일정이 '${calendar.name}' 캘린더에 자동으로 들어갑니다.", Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                    .padding(vertical = 10.dp),
+                            ) {
+                                Text(calendar.name, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    (if (calendar.isGoogle) "구글 · " else "") + calendar.account,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { calendars = null }) { Text("닫기") } },
+        )
     }
 }
 
@@ -255,13 +338,11 @@ private fun Timeline(memos: List<Memo>, onClick: (Memo) -> Unit) {
 private fun ScheduleList(memos: List<Memo>, onClick: (Memo) -> Unit) {
     val now = System.currentTimeMillis()
     val today = LocalDate.now()
-    val events = memos.filter { it.eventAt != null }
-    val (upcoming, past) = events.partition { m ->
-        val at = m.eventAt!!
-        if (m.allDay) !toLocalDateTime(at).toLocalDate().isBefore(today) else at >= now
-    }
-    val upcomingGroups = upcoming.sortedBy { it.eventAt }
-        .groupBy { toLocalDateTime(it.eventAt!!).toLocalDate() }
+    // 반복 일정은 다가오는 회차의 날짜에 놓는다.
+    val events = memos.mapNotNull { m -> m.displayEventAt(now)?.let { m to it } }
+    val (upcoming, past) = events.partition { (m, _) -> m.isUpcoming(now) }
+    val upcomingGroups = upcoming.sortedBy { it.second }
+        .groupBy({ toLocalDateTime(it.second).toLocalDate() }, { it.first })
 
     if (events.isEmpty()) {
         EmptyHint("아직 일정이 없습니다.\n날짜나 시간이 들어간 문장을 기록하면\n여기에 일정이 자동으로 생깁니다.")
@@ -287,7 +368,7 @@ private fun ScheduleList(memos: List<Memo>, onClick: (Memo) -> Unit) {
         }
         if (past.isNotEmpty()) {
             item(key = "past") { DayHeader("지난 일정", null) }
-            items(past.sortedByDescending { it.eventAt }, key = { it.id }) { memo ->
+            items(past.sortedByDescending { it.second }.map { it.first }, key = { it.id }) { memo ->
                 Box(Modifier.alpha(0.55f)) {
                     MemoCard(memo, showCreated = false, onClick = { onClick(memo) })
                 }
@@ -340,10 +421,10 @@ private fun MemoCard(memo: Memo, showCreated: Boolean = true, onClick: () -> Uni
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(memo.text, style = MaterialTheme.typography.bodyLarge)
-            memo.eventAt?.let { at ->
+            memo.displayEventAt(System.currentTimeMillis())?.let { at ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "📅 " + formatEvent(at, memo.allDay) + if (memo.alarmOn) "  🔔" else "",
+                        "📅 " + formatSchedule(at, memo.allDay, memo.repeat) + if (memo.alarmOn) "  🔔" else "",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -411,7 +492,7 @@ private fun InputBar(onSave: (String) -> Unit) {
                 listening -> "듣고 있어요… 말씀하세요. 끝나면 마이크를 다시 누르세요."
                 notice != null -> notice
                 preview != null -> "자동 분류: ${preview.category.label}" +
-                    (preview.eventAt?.let { "  ·  📅 " + formatEvent(it, preview.allDay) + " 🔔" } ?: "")
+                    (preview.eventAt?.let { "  ·  📅 " + formatSchedule(it, preview.allDay, preview.repeat) + " 🔔" } ?: "")
                 else -> null
             }
             if (status != null) {
@@ -482,6 +563,7 @@ private fun EditDialog(memo: Memo, onDismiss: () -> Unit, onSave: (Memo) -> Unit
     var date by remember { mutableStateOf(initial?.toLocalDate()) }
     var time by remember { mutableStateOf(if (memo.allDay) null else initial?.toLocalTime()) }
     var alarmOn by remember { mutableStateOf(memo.alarmOn) }
+    var repeat by remember { mutableStateOf(memo.repeat) }
     var confirmDelete by remember { mutableStateOf(false) }
 
     fun eventMillis(): Long? = date?.let { d -> toMillis(time?.let { d.atTime(it) } ?: d.atStartOfDay()) }
@@ -507,6 +589,7 @@ private fun EditDialog(memo: Memo, onDismiss: () -> Unit, onSave: (Memo) -> Unit
                     val dt = result.eventAt?.let { toLocalDateTime(it) }
                     date = dt?.toLocalDate()
                     time = if (result.allDay) null else dt?.toLocalTime()
+                    repeat = result.repeat
                 }) { Text("문장을 다시 읽어 자동 분류") }
 
                 Text("분류", style = MaterialTheme.typography.labelLarge)
@@ -518,7 +601,7 @@ private fun EditDialog(memo: Memo, onDismiss: () -> Unit, onSave: (Memo) -> Unit
 
                 Text("일정", style = MaterialTheme.typography.labelLarge)
                 Text(
-                    eventMillis()?.let { formatEvent(it, time == null) } ?: "일정 없음",
+                    eventMillis()?.let { formatSchedule(it, time == null, repeat) } ?: "일정 없음",
                     color = MaterialTheme.colorScheme.primary,
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -545,10 +628,16 @@ private fun EditDialog(memo: Memo, onDismiss: () -> Unit, onSave: (Memo) -> Unit
                         TextButton(onClick = { time = null }) { Text("하루 종일") }
                     }
                     if (date != null) {
-                        TextButton(onClick = { date = null; time = null }) { Text("일정 없애기") }
+                        TextButton(onClick = { date = null; time = null; repeat = Repeat.NONE }) { Text("일정 없애기") }
                     }
                 }
                 if (date != null) {
+                    Text("반복", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Repeat.entries.forEach { r ->
+                            FilterChip(selected = repeat == r, onClick = { repeat = r }, label = { Text(r.label) })
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("알람", modifier = Modifier.weight(1f))
                         Switch(checked = alarmOn, onCheckedChange = { alarmOn = it })
@@ -567,6 +656,7 @@ private fun EditDialog(memo: Memo, onDismiss: () -> Unit, onSave: (Memo) -> Unit
                             eventAt = eventMillis(),
                             allDay = date != null && time == null,
                             alarmOn = alarmOn,
+                            repeat = if (date == null) Repeat.NONE else repeat,
                         )
                     )
                 },

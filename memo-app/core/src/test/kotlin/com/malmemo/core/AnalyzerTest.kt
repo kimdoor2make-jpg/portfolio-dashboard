@@ -66,6 +66,47 @@ class AnalyzerTest {
         timed("한 시간 반 뒤에 출발", LocalDateTime.of(2026, 12, 18, 11, 30))
     }
 
+    private fun repeating(text: String, expected: LocalDateTime, allDay: Boolean, repeat: Repeat) =
+        assertEquals(ParsedSchedule(expected, allDay, repeat), ScheduleParser.parse(text, now), text)
+
+    @Test fun repeatingSchedules() {
+        // 지금은 2026-12-18 금요일 10:00
+        repeating("매주 월요일 10시 주간 회의", LocalDateTime.of(2026, 12, 21, 10, 0), false, Repeat.WEEKLY)
+        repeating("금요일마다 9시 청소", LocalDateTime.of(2026, 12, 25, 9, 0), false, Repeat.WEEKLY)
+        repeating("매주 금요일 저녁 7시 모임", LocalDateTime.of(2026, 12, 18, 19, 0), false, Repeat.WEEKLY)
+        repeating("매주 일요일 대청소", LocalDateTime.of(2026, 12, 20, 0, 0), true, Repeat.WEEKLY)
+        repeating("매일 아침 8시 약 먹기", LocalDateTime.of(2026, 12, 19, 8, 0), false, Repeat.DAILY)
+        repeating("매일 9시 영양제", LocalDateTime.of(2026, 12, 19, 9, 0), false, Repeat.DAILY)
+        repeating("매일 저녁 산책", LocalDateTime.of(2026, 12, 18, 19, 0), false, Repeat.DAILY)
+        repeating("매일 물 2리터 마시기", LocalDateTime.of(2026, 12, 18, 0, 0), true, Repeat.DAILY)
+        repeating("평일마다 오후 6시 운동", LocalDateTime.of(2026, 12, 18, 18, 0), false, Repeat.WEEKDAYS)
+        repeating("평일마다 오전 7시 기상", LocalDateTime.of(2026, 12, 21, 7, 0), false, Repeat.WEEKDAYS)
+        repeating("매달 25일 월세 이체", LocalDateTime.of(2026, 12, 25, 0, 0), true, Repeat.MONTHLY)
+        repeating("매월 5일 오전 10시 관리비 납부", LocalDateTime.of(2027, 1, 5, 10, 0), false, Repeat.MONTHLY)
+        repeating("매년 3월 5일 결혼기념일", LocalDateTime.of(2027, 3, 5, 0, 0), true, Repeat.YEARLY)
+        repeating("매년 12월 10일 건강검진", LocalDateTime.of(2027, 12, 10, 0, 0), true, Repeat.YEARLY)
+        none("매주 바쁘다")
+        none("매일 운동했다")
+        none("매달 돈이 모자라")
+    }
+
+    @Test fun nextOccurrence() {
+        val anchor = LocalDateTime.of(2026, 12, 21, 10, 0) // 월요일
+        fun next(repeat: Repeat, after: LocalDateTime) = Recurrence.next(anchor, repeat, after)
+        assertEquals(anchor, next(Repeat.WEEKLY, now))
+        assertEquals(LocalDateTime.of(2026, 12, 28, 10, 0), next(Repeat.WEEKLY, anchor))
+        assertEquals(LocalDateTime.of(2027, 3, 1, 10, 0), next(Repeat.WEEKLY, LocalDateTime.of(2027, 2, 22, 10, 0)))
+        assertEquals(LocalDateTime.of(2026, 12, 28, 10, 0), next(Repeat.WEEKDAYS, LocalDateTime.of(2026, 12, 25, 10, 0)))
+        assertEquals(LocalDateTime.of(2027, 1, 21, 10, 0), next(Repeat.MONTHLY, anchor))
+        assertEquals(LocalDateTime.of(2027, 12, 21, 10, 0), next(Repeat.YEARLY, anchor))
+        assertEquals(LocalDateTime.of(2026, 12, 22, 10, 0), next(Repeat.DAILY, anchor))
+        assertNull(next(Repeat.NONE, anchor))
+        // 31일 반복은 짧은 달에서 말일로 당겨지고, 다음 달엔 다시 31일.
+        val end = LocalDateTime.of(2027, 1, 31, 9, 0)
+        assertEquals(LocalDateTime.of(2027, 2, 28, 9, 0), Recurrence.next(end, Repeat.MONTHLY, end))
+        assertEquals(LocalDateTime.of(2027, 3, 31, 9, 0), Recurrence.next(end, Repeat.MONTHLY, LocalDateTime.of(2027, 2, 28, 9, 0)))
+    }
+
     @Test fun notSchedules() {
         none("어제 3시에 회의했다")
         none("3시에 점심 먹었다")

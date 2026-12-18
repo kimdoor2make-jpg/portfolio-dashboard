@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import com.malmemo.core.MemoAnalyzer
+import com.malmemo.core.Recurrence
+import com.malmemo.core.Repeat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -35,22 +37,50 @@ class MemoViewModel(app: Application) : AndroidViewModel(app) {
             category = result.category,
             eventAt = result.eventAt,
             allDay = result.allDay,
+            repeat = result.repeat,
         )
         val saved = memo.copy(id = db.insert(memo))
         AlarmScheduler.schedule(getApplication(), saved)
+        syncCalendar(saved)
         reload()
     }
 
     fun update(memo: Memo) {
-        db.update(memo)
-        AlarmScheduler.schedule(getApplication(), memo)
+        val synced = CalendarSync.sync(getApplication(), memo)
+        db.update(synced)
+        AlarmScheduler.schedule(getApplication(), synced)
         reload()
     }
 
     fun delete(memo: Memo) {
         AlarmScheduler.cancel(getApplication(), memo.id)
+        CalendarSync.remove(getApplication(), memo)
         db.delete(memo.id)
         reload()
+    }
+
+    /** 연동 중인 캘린더 이름. 연동을 껐으면 null. */
+    var calendarName by mutableStateOf(CalendarSync.calendarName(app))
+        private set
+
+    /** 캘린더 연동을 켠다. 앞으로 남은 일정은 지금 바로 캘린더에 넣는다. */
+    fun enableCalendar(calendar: CalendarInfo) {
+        CalendarSync.enable(getApplication(), calendar)
+        calendarName = CalendarSync.calendarName(getApplication())
+        val now = System.currentTimeMillis()
+        memos.filter { it.calendarEventId == null && it.isUpcoming(now) }.forEach { syncCalendar(it) }
+        reload()
+    }
+
+    /** 연동을 끈다. 이미 캘린더에 들어간 일정은 그대로 둔다. */
+    fun disableCalendar() {
+        CalendarSync.disable(getApplication())
+        calendarName = null
+    }
+
+    private fun syncCalendar(memo: Memo) {
+        val synced = CalendarSync.sync(getApplication(), memo)
+        if (synced.calendarEventId != memo.calendarEventId) db.update(synced)
     }
 
     fun changeLeadMinutes(minutes: Int) {
@@ -88,6 +118,25 @@ fun formatDay(date: LocalDate, today: LocalDate = LocalDate.now()): String {
     }
 }
 
+fun startOfDay(millis: Long): Long = toMillis(toLocalDateTime(millis).toLocalDate().atStartOfDay())
+
+/** afterMillis 보다 뒤에 오는 이 일정의 첫 회차. 반복이 아니면 원래 시각 하나뿐이다. */
+fun Memo.occurrenceAfter(afterMillis: Long): Long? {
+    val anchor = eventAt ?: return null
+    return Recurrence.next(toLocalDateTime(anchor), repeat, toLocalDateTime(afterMillis))?.let(::toMillis)
+}
+
+/** 화면에 보여 줄 일정 시각. 반복 일정은 다가오는 회차, 아니면 원래 시각. */
+fun Memo.displayEventAt(now: Long): Long? =
+    if (repeat == Repeat.NONE) eventAt
+    else occurrenceAfter(if (allDay) startOfDay(now) - 1 else now - 1)
+
+/** 아직 지나지 않은 일정인지. 하루 종일 일정은 그 날이 끝날 때까지. */
+fun Memo.isUpcoming(now: Long): Boolean {
+    val at = displayEventAt(now) ?: return false
+    return if (allDay) at >= startOfDay(now) else at >= now
+}
+
 fun formatTime(millis: Long): String = toLocalDateTime(millis).format(timeFormat)
 
 fun formatEvent(eventAt: Long, allDay: Boolean): String {
@@ -95,6 +144,10 @@ fun formatEvent(eventAt: Long, allDay: Boolean): String {
     val day = dt.format(shortDayFormat)
     return if (allDay) "$day 하루 종일" else "$day ${dt.format(timeFormat)}"
 }
+
+/** 반복 일정이면 앞에 주기를 붙인다. 예: "🔁 매주 · 12월 21일 (월) 오전 10:00" */
+fun formatSchedule(eventAt: Long, allDay: Boolean, repeat: Repeat): String =
+    (if (repeat == Repeat.NONE) "" else "🔁 ${repeat.label} · ") + formatEvent(eventAt, allDay)
 
 /** 일정 탭 머리글에 붙는 "D-3" 같은 표시. 오늘·내일은 머리글에 이미 적혀 있으므로 붙이지 않는다. */
 fun dDay(date: LocalDate, today: LocalDate = LocalDate.now()): String? {
