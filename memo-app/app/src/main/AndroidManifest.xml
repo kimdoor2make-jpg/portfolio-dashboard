@@ -13,6 +13,8 @@
     <!-- 휴대폰 캘린더에 일정을 써 넣기 위한 권한. 구글 계정 동기화는 휴대폰이 맡는다. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <!-- 구글 캘린더 자동 동기화가 꺼져 있는지 확인해 알려 주기 위한 권한(읽기만). -->
+    <uses-permission android:name="android.permission.READ_SYNC_SETTINGS" />
 
     <queries>
         <intent>

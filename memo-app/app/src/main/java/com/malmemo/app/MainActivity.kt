@@ -206,6 +206,7 @@ private fun SettingsMenu(vm: MemoViewModel) {
         }
 
     var showFileSync by remember { mutableStateOf(false) }
+    var showCalendarStatus by remember { mutableStateOf(false) }
     val createSyncFile =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
             if (uri != null) vm.enableFileSync(uri)
@@ -249,12 +250,7 @@ private fun SettingsMenu(vm: MemoViewModel) {
             onClick = {
                 open = false
                 when {
-                    calendarName != null -> {
-                        vm.disableCalendar()
-                        Toast.makeText(
-                            context, "캘린더 연동을 껐습니다. 이미 들어간 일정은 캘린더에 남습니다.", Toast.LENGTH_LONG,
-                        ).show()
-                    }
+                    calendarName != null -> showCalendarStatus = true
                     CalendarSync.hasPermission(context) -> calendars = CalendarSync.writableCalendars(context)
                     else -> calendarPermission.launch(CalendarSync.permissions)
                 }
@@ -312,6 +308,14 @@ private fun SettingsMenu(vm: MemoViewModel) {
         )
     }
 
+    if (showCalendarStatus) {
+        CalendarStatusDialog(
+            vm = vm,
+            onPickAnother = { showCalendarStatus = false; calendars = CalendarSync.writableCalendars(context) },
+            onDismiss = { showCalendarStatus = false },
+        )
+    }
+
     calendars?.let { list ->
         AlertDialog(
             onDismissRequest = { calendars = null },
@@ -336,7 +340,8 @@ private fun SettingsMenu(vm: MemoViewModel) {
                             ) {
                                 Text(calendar.name, style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    (if (calendar.isGoogle) "구글 · " else "") + calendar.account,
+                                    if (calendar.isGoogle) "구글 · ${calendar.account}"
+                                    else "구글 아님 (구글 캘린더에 안 나타남) · ${calendar.account}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -348,6 +353,55 @@ private fun SettingsMenu(vm: MemoViewModel) {
             confirmButton = { TextButton(onClick = { calendars = null }) { Text("닫기") } },
         )
     }
+}
+
+/** 캘린더 연동이 실제로 되고 있는지 보여 주는 창. 캘린더를 직접 들여다본 결과를 적는다. */
+@Composable
+private fun CalendarStatusDialog(vm: MemoViewModel, onPickAnother: () -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var status by remember { mutableStateOf(vm.calendarStatus()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("캘린더 연동") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val calendar = status.calendar
+                if (calendar != null) {
+                    Text(
+                        "${calendar.name}\n" + (if (calendar.isGoogle) "구글 · " else "구글 아님 · ") + calendar.account,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                status.warnings.forEach { Text("⚠ $it", color = MaterialTheme.colorScheme.error) }
+                status.lastError?.let { Text("⚠ 마지막으로 넣다가 실패했습니다: $it", color = MaterialTheme.colorScheme.error) }
+                Text("휴대폰 캘린더에 들어간 일정: ${status.inCalendar}건")
+                if (calendar?.isGoogle == true) {
+                    Text("그중 구글에 올라간 일정: ${status.uploaded}건")
+                    if (status.uploaded < status.inCalendar) {
+                        Text(
+                            "아직 올라가지 않은 ${status.inCalendar - status.uploaded}건은 휴대폰이 인터넷에 연결되면 올라갑니다. " +
+                                "'지금 동기화'를 누르고 잠시 뒤 이 창을 다시 열어 보세요.",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+                if (status.missing > 0) Text("캘린더에서 사라진 일정: ${status.missing}건 ('지금 동기화'로 다시 넣습니다)")
+                if (status.notInserted > 0) Text("아직 넣지 못한 일정: ${status.notInserted}건 ('지금 동기화'로 넣습니다)")
+                OutlinedButton(onClick = {
+                    vm.resyncCalendar()
+                    status = vm.calendarStatus()
+                    Toast.makeText(context, "빠진 일정을 넣고 동기화를 요청했습니다.", Toast.LENGTH_SHORT).show()
+                }) { Text("지금 동기화") }
+                OutlinedButton(onClick = onPickAnother) { Text("다른 캘린더 고르기") }
+                TextButton(onClick = {
+                    vm.disableCalendar()
+                    onDismiss()
+                    Toast.makeText(context, "캘린더 연동을 껐습니다. 이미 들어간 일정은 캘린더에 남습니다.", Toast.LENGTH_LONG).show()
+                }) { Text("연동 끄기", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
 }
 
 // ---------------------------------------------------------------- 기록 탭

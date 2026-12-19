@@ -115,14 +115,34 @@ class MemoViewModel(app: Application) : AndroidViewModel(app) {
     var calendarName by mutableStateOf(CalendarSync.calendarName(app))
         private set
 
-    /** 캘린더 연동을 켠다. 앞으로 남은 일정은 지금 바로 캘린더에 넣는다. */
+    /**
+     * 캘린더 연동을 켠다. 앞으로 남은 일정은 지금 바로 캘린더에 넣는다.
+     * 다른 캘린더로 바꾸는 경우에는 먼저 넣어 둔 일정을 옛 캘린더에서 지우고 새 캘린더에 다시 넣는다.
+     */
     fun enableCalendar(calendar: CalendarInfo) {
-        CalendarSync.enable(getApplication(), calendar)
-        calendarName = CalendarSync.calendarName(getApplication())
+        val app = getApplication<Application>()
+        val previous = CalendarSync.calendarId(app)
+        if (previous >= 0 && previous != calendar.id) {
+            db.all().filter { it.calendarEventId != null }.forEach {
+                CalendarSync.remove(app, it)
+                db.update(it.copy(calendarEventId = null))
+            }
+        }
+        CalendarSync.enable(app, calendar)
+        calendarName = CalendarSync.calendarName(app)
+        resyncCalendar()
+    }
+
+    /** 캘린더에 빠진 일정(아직 못 넣었거나 캘린더에서 사라진 것)을 다시 넣고, 구글로 올려 달라고 요청한다. */
+    fun resyncCalendar() {
+        val app = getApplication<Application>()
         val now = System.currentTimeMillis()
-        memos.filter { it.calendarEventId == null && it.isUpcoming(now) }.forEach { syncCalendar(it) }
+        db.all().filter { it.isUpcoming(now) }.forEach { syncCalendar(it) }
+        CalendarSync.requestUpload(app)
         reload()
     }
+
+    fun calendarStatus(): CalendarStatus = CalendarSync.status(getApplication(), memos)
 
     /** 연동을 끈다. 이미 캘린더에 들어간 일정은 그대로 둔다. */
     fun disableCalendar() {
